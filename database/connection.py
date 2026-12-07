@@ -8,7 +8,6 @@ from config import ENV_FILE
 
 load_dotenv(ENV_FILE)
 
-
 def get_connection():
     try:
         return mysql.connector.connect(

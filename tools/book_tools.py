@@ -1,7 +1,4 @@
 """LangChain SQL Toolkit cho tra cứu sách (tài khoản MySQL chỉ đọc).
-
-Toolkit có thể thực thi SQL do model sinh; MySQL chỉ cấp SELECT cho tài khoản này
-trên bảng books. Metadata cục bộ chỉ phục vụ phản chiếu schema đáng tin cậy.
 """
 import os
 from sqlalchemy import Column, MetaData, Table, create_engine, inspect

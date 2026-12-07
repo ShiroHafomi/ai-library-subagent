@@ -1,4 +1,6 @@
-from langchain.tools import tool
+from contextlib import closing
+
+from langchain_core.tools import tool
 
 from config import get_memory_user_id
 from database.connection import get_connection
@@ -6,77 +8,66 @@ from database.connection import get_connection
 
 @tool
 def read_memory(query: str) -> str:
-    """Search for memories matching the query in memory value for the current user."""
-    # If query is empty, return a message asking for a query? We'll return empty string or message.
-    # However, the problem does not specify behavior for empty query. We'll allow empty query to return all?
-    # But note: using LIKE with empty string and wildcards would match everything.
-    # We'll decide to return a message if query is empty after stripping.
+    """Search the current user's saved memories."""
     query = query.strip()
     if not query:
-        return "Please provide a non-empty query to search memories."
+        return "Vui lòng nhập nội dung tìm kiếm bộ nhớ."
 
     try:
         user_id = get_memory_user_id()
     except RuntimeError as exc:
         return str(exc)
-    connection = get_connection()
-    cursor = connection.cursor(dictionary=True)
+
+    sql = """
+        SELECT memory_key, memory_value
+        FROM user_memories
+        WHERE user_id = %s AND memory_value LIKE %scho
+        ORDER BY updated_at DESC
+        LIMIT 5
+    """
     try:
-        # Search in memory_value with LIKE, using wildcards
-        sql = """
-            SELECT memory_key, memory_value
-            FROM user_memories
-            WHERE user_id = %s AND memory_value LIKE %s
-            ORDER BY updated_at DESC
-            LIMIT 5
-        """
-        # Use %s for parameter and add wildcards in the parameter value
-        search_term = f"%{query}%"
-        cursor.execute(sql, (user_id, search_term))
-        rows = cursor.fetchall()
-    finally:
-        cursor.close()
-        connection.close()
+        with closing(get_connection()) as connection:
+            with closing(connection.cursor(dictionary=True)) as cursor:
+                cursor.execute(sql, (user_id, f"%{query}%"))
+                rows = cursor.fetchall()
+    except Exception:
+        return "Hiện không thể đọc bộ nhớ. Vui lòng thử lại sau."
 
     if not rows:
-        return f"No memories found matching '{query}'."
-
-    # Format the results as a string
-    results = []
-    for row in rows:
-        results.append(f"Key: {row['memory_key']}\nValue: {row['memory_value']}")
-    return "\n\n---\n\n".join(results)
+        return f"Không tìm thấy bộ nhớ phù hợp với '{query}'."
+    return "\n\n---\n\n".join(
+        f"Khóa: {row['memory_key']}\nNội dung: {row['memory_value']}" for row in rows
+    )
 
 
 @tool
 def save_memory(memory_key: str, memory_value: str) -> str:
-    """Save a memory with the given key and value for the current user, using upsert."""
+    """Save or update a memory for the current user."""
     memory_key = memory_key.strip()
     memory_value = memory_value.strip()
     if not memory_key:
-        return "Memory key cannot be empty."
+        return "Khóa bộ nhớ không được để trống."
     if not memory_value:
-        return "Memory value cannot be empty."
+        return "Nội dung bộ nhớ không được để trống."
 
     try:
         user_id = get_memory_user_id()
     except RuntimeError as exc:
         return str(exc)
-    connection = get_connection()
-    cursor = connection.cursor(dictionary=True)
-    try:
-        # Insert or update on duplicate key (user_id, memory_key)
-        sql = """
-            INSERT INTO user_memories (user_id, memory_key, memory_value)
-            VALUES (%s, %s, %s)
-            ON DUPLICATE KEY UPDATE
-                memory_value = VALUES(memory_value),
-                updated_at = CURRENT_TIMESTAMP
-        """
-        cursor.execute(sql, (user_id, memory_key, memory_value))
-        connection.commit()
-    finally:
-        cursor.close()
-        connection.close()
 
-    return f"Memory saved with key '{memory_key}'."
+    sql = """
+        INSERT INTO user_memories (user_id, memory_key, memory_value)
+        VALUES (%s, %s, %s)
+        ON DUPLICATE KEY UPDATE
+            memory_value = VALUES(memory_value),
+            updated_at = CURRENT_TIMESTAMP
+    """
+    try:
+        with closing(get_connection()) as connection:
+            with closing(connection.cursor(dictionary=True)) as cursor:
+                cursor.execute(sql, (user_id, memory_key, memory_value))
+                connection.commit()
+    except Exception:
+        return "Hiện không thể lưu bộ nhớ. Vui lòng thử lại sau."
+
+    return f"Đã lưu bộ nhớ với khóa '{memory_key}'."

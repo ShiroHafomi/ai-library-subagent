@@ -1,12 +1,12 @@
 # AI Library Assistant
 
-Vietnamese library assistant using Deep Agents, LangChain/LangGraph, Gemini, MySQL, and Chroma RAG. The Main Agent delegates book lookup, policy questions, borrow requests, and return requests to specialized agents.
+Vietnamese library assistant using Deep Agents, LangChain/LangGraph, NVIDIA NIM, MySQL, and Chroma RAG. The Main Agent delegates book lookup, policy questions, borrow requests, and return requests to specialized agents.
 
 ## Requirements and setup
 
 - Python 3.11+
 - MySQL reachable with schema selected by `DB_NAME`
-- Gemini API key (`GEMINI_API_KEY` or `GOOGLE_API_KEY`)
+- NVIDIA API key (`NVIDIA_API_KEY`) from the NVIDIA API Catalog
 
 Install dependencies and configure a local `.env` (never commit it):
 
@@ -15,28 +15,21 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Configure the MySQL connection variables expected by `database/connection.py` (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`) and the Gemini key. For book search, also configure `DB_READONLY_USER` and `DB_READONLY_PASSWORD` as a separate MySQL account with `SELECT` permission only on `books`. The SQL toolkit may execute model-generated read queries, so database grants—not the system prompt—are the security boundary. Do not grant that account write privileges or access to unrelated tables.
+Configure `NVIDIA_API_KEY`, `NVIDIA_MODEL`, and `LOCAL_EMBEDDING_MODEL` in `.env` (the `.env.example` file provides defaults). NVIDIA API Catalog access may have free, rate-limited usage; check your account's current model availability and quota. Local multilingual embeddings download their model the first time they run and do not require an embedding API key. Configure the MySQL connection variables expected by `database/connection.py` (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`). For book search, provision `DB_READONLY_USER` and `DB_READONLY_PASSWORD` as a separate MySQL account. Grant only `SELECT` on the intended schema's `books` table (for example, `GRANT SELECT ON your_database.books TO 'library_reader'@'localhost';`). The operator must provision and verify these actual grants; toolkit table metadata and prompts are not access controls. Do not grant write privileges or access to unrelated tables.
 
-The CLI initializes only the `books` and `user_memories` tables. Policy RAG uses Chroma; index the policy corpus with `python -m scripts.index_documents` before policy queries. The sample `data/policy.md` is demo content, not an authoritative source of loan duration or loan limits.
+At startup, the CLI initializes `books` and `user_memories`, then applies the additive circulation migrations to ensure `members`, `borrow_records`, and `member_credentials` exist. The configured MySQL account must have permission to create those tables. `INITIAL_MEMBER_NAME`, `INITIAL_MEMBER_ID`, `INITIAL_MEMBER_ACCOUNT`, and `INITIAL_MEMBER_PASSWORD` are read from the ignored local `.env` on every startup, so this CLI automatically authenticates that configured member without an interactive login. On first setup, the application stores an Argon2id hash in MySQL; the plaintext password remains only in the local `.env`. The configured member must be active and match the name/ID in the database.
+
+A clear borrow or return request with one explicit book ID or borrow-record ID is handled directly without a separate `/confirm` command. Transactions remain disabled unless the operator supplies the official circulation policy via `CIRCULATION_POLICY_AUTHORITATIVE=true`, `CIRCULATION_LOAN_DAYS`, and `CIRCULATION_MAX_ACTIVE_LOANS` in `.env`; do not set these from the demo policy without approval. Policy RAG uses Chroma with local multilingual embeddings; the model downloads on first use and policy text is embedded on this machine. Run `python -m scripts.index_documents` after setup (and whenever the policy document or embedding model changes). Existing vectors from previous embedding models are not reused; indexing creates a separate collection. The sample `data/policy.md` is demo content, not an authoritative source of loan duration or loan limits.
 
 ## Borrow and return security status
 
-The Book Agent and Borrow Agent share LangChain `SQLDatabase` / `SQLDatabaseToolkit` tools for advisory book-catalog reads. The toolkit metadata is restricted to `books` and uses a separate `DB_READONLY_USER`; the query tool accepts model-generated SQL and calls `SQLDatabase.run_no_throw`, so MySQL SELECT-only grants are the actual write-prevention boundary. Borrow's catalog search is not authoritative: `borrow_book` must re-read and lock the selected book inside its write transaction. Borrow's member status and active-loan count reads also stay on that transaction cursor. Return's `find_active_loans` remains a parameterized application tool scoped by trusted `member_id`, since exposing the raw SQL toolkit over circulation tables could reveal other members' records. Return's record/book locks and active-book count likewise stay inside the atomic return transaction. These transaction-critical reads cannot be moved to toolkit calls that execute independently of the transaction. Both workflows keep writes in narrow LangChain `@tool` wrappers backed by parameterized application SQL; no arbitrary write-SQL tool is exposed to the LLM.
+Only the Book Agent receives LangChain `SQLDatabase` / `SQLDatabaseToolkit` tools for advisory reads of `books`, using `DB_READONLY_USER` and `DB_READONLY_PASSWORD`. Toolkit metadata is not authorization: the operator must provision and verify MySQL grants that allow only `SELECT` on `books` and deny writes and access to unrelated tables. Borrow and return remain narrow LangChain tools backed by parameterized domain SQL. Transactional reads, row locks, ownership checks, status revalidation, and writes stay on the same transaction connection; these must not be replaced with independent toolkit calls.
 
-**The CLI circulation workflow is local-demo-only, not multi-user authentication.** Set `DEMO_MEMBER_ID` in the trusted local `.env` to an existing `members.id` (the example uses `01`); the application rejects missing or invalid values and does not infer a fallback member. This setting assigns every user of that local CLI process to the same demo member, so do not expose the process as a shared or production service. A member number typed in chat, conversation history, or an LLM tool argument is never used as identity. The application scopes identity to one agent invocation; the transaction tools accept writes only for the exact action/resource confirmed by `/confirm`. `/cancel`, `/new`, and any unrelated new user turn clear a pending confirmation. The demo currently supplies sample limits of 14 loan days and 3 active loans; these are demonstration values, not authoritative library policy. A production integration must replace the local configuration with authenticated identity, authorization, and approved policy from an application-owned boundary.
+**The CLI automatically authenticates the single member configured in `.env`; it does not prompt for login.** The member must already be active or be safely provisioned from matching startup settings. The password stays in the ignored local `.env`, while MySQL stores only its Argon2id hash. A clear user request that names one book/loan ID authorizes that exact operation for the authenticated member; no separate `/confirm` command is needed. Borrow and return tools still reject writes without trusted context, and a model cannot change the authorized action or ID. The authoritative circulation policy must also be explicitly configured; demo policy values are not authoritative.
 
-### Circulation schema prerequisite
+### Circulation schema bootstrap and authorization
 
-`database/init_db.py` does not create circulation tables and the repository has no migration runner. The additive migration `database/migrations/001_create_member_borrow_tables.sql` defines `members` and `borrow_records` and references the existing `books(id)` key. It does not create member accounts or authenticate anyone.
-
-Before applying the migration, an authorized database operator must:
-
-1. Verify `DB_NAME` and the intended MySQL server/environment.
-2. Back up the target database and review the migration SQL.
-3. Apply it through the organization's controlled database change process.
-4. Provision members through an authorized administrative process.
-
-The application does not automatically run this migration. Missing tables or absent trusted context should be treated as a reason the transaction cannot proceed—not as a successful operation. Never apply this migration to production merely to run unit tests.
+`database/init_db.py` applies additive migrations `001_create_member_borrow_tables.sql` and `002_create_member_credentials.sql` at startup after creating the base `books` table. They create `members`, `borrow_records`, and `member_credentials` with `IF NOT EXISTS`; the credential table stores a password hash and references `members(id)`. The configured MySQL account therefore needs DDL permission for first-time startup. If the configured member is missing, startup can provision it using the values in `.env`; verify `DB_NAME` points to the intended environment first. Never apply migrations to production merely to run unit tests.
 
 ## Run tests
 
@@ -44,15 +37,15 @@ The application does not automatically run this migration. Missing tables or abs
 python -m unittest discover -v
 ```
 
-The existing circulation tests use mocks. They verify transaction decisions but do not prove a live MySQL deployment, migration application, Gemini connectivity, or concurrent behavior against a real database. Use a dedicated disposable test database for any integration/concurrency testing; never point destructive tests at production.
+The existing circulation tests use mocks. They verify transaction decisions but do not prove a live MySQL deployment, migration application, NVIDIA API connectivity/quota, or concurrent behavior against a real database. Use a dedicated disposable test database for any integration/concurrency testing; never point destructive tests at production.
 
 ## Common issues
 
-- **Gemini key missing:** configure `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the local environment.
-- **Book lookup permission denied:** use a separate `DB_READONLY_USER` with `SELECT` on `books`; do not use an administrator account.
+- **NVIDIA API key missing or rejected:** configure `NVIDIA_API_KEY` in `.env`, and verify the key, model availability, and free-tier quota in the NVIDIA API Catalog.
+- **Book lookup permission denied:** configure `DB_READONLY_USER` and `DB_READONLY_PASSWORD`; have the operator grant and verify only `SELECT` on the intended schema's `books` table. Do not use an administrator account.
 - **Policy retrieval returns no indexed content:** run `python -m scripts.index_documents` and verify the Chroma data path.
-- **Borrow/return disabled because `DEMO_MEMBER_ID` is missing or invalid:** set it to the ID of an existing member for local demo use. This does not authenticate multiple CLI users; never derive the value from chat or model output.
-- **Circulation tables are missing:** follow the reviewed operator migration process above; ordinary startup intentionally does not apply schema changes.
+- **Borrow/return are rejected in the CLI:** verify the four `INITIAL_MEMBER_*` settings and member status/identity in `.env`/MySQL, then verify the official `CIRCULATION_*` policy settings. State the action and one explicit book ID or borrow-record ID in your request; the CLI executes it without a separate confirmation command.
+- **Circulation tables are missing:** `python main.py` applies the reviewed additive migration during startup, so the configured MySQL account needs DDL permission. Review the migration and verify `DB_NAME` before starting; if DDL is not permitted, have the database operator apply it through the approved process.
 
 ## Data and secret handling
 

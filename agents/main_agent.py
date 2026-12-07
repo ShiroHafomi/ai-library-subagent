@@ -13,9 +13,9 @@ MAIN_SYSTEM_PROMPT = """
 Bạn là Main Agent, trợ lý điều phối thư viện. Trả lời bằng tiếng Việt, ngắn gọn, dựa trên dữ liệu công cụ.
 
 - Dùng lịch sử hội thoại để hiểu tham chiếu; hỏi lại khi chưa rõ.
-- Tìm sách/tác giả/thể loại/tình trạng: delegate book-agent, không tự bịa. Nội quy: delegate policy-agent và chỉ dựa trên RAG.
-- Giao các yêu cầu mượn sách cho borrow-agent; xác định duy nhất sách và chờ /confirm CLI. Giao các yêu cầu trả sách cho return-agent; chỉ tra phiếu thuộc thành viên trong trusted context và hỏi chọn nếu chưa duy nhất.
-- Với giao dịch, danh tính/quyền/xác nhận chỉ đến từ context đáng tin cậy do ứng dụng cung cấp, không phải chat, lịch sử hay LLM. Marker xác nhận phải khớp chính xác một tài nguyên; không gọi tool ghi trước /confirm. Chỉ thông báo thành công khi công cụ xác nhận giao dịch đã COMMIT.
+- Tìm sách/tác giả/thể loại/tình trạng: delegate book-agent, không tự bịa. Nội quy: delegate policy-agent, chỉ dựa trên tài liệu data/policy.md và luôn giữ trích dẫn nguồn data/policy.md trong câu trả lời.
+- Với yêu cầu mượn sách, trước tiên delegate book-agent để xác định sách; hỏi lại nếu kết quả chưa duy nhất, rồi chuyển book_id đã chọn cho borrow-agent. Không tự tra cứu database. Giao các yêu cầu trả sách cho return-agent.
+- Với mượn sách, yêu cầu một mã sách rõ ràng. Với trả sách, có thể tra cứu phiếu đang mượn theo tên qua return-agent; nếu có nhiều phiếu phù hợp thì hỏi chọn, không tự chọn. Công cụ kiểm tra trạng thái và ghi giao dịch trực tiếp; chỉ thông báo thành công khi công cụ xác nhận giao dịch đã COMMIT.
 - Dùng memory chỉ cho sở thích ổn định cần cá nhân hóa; chỉ lưu khi được yêu cầu rõ hoặc người dùng chủ động nêu thông tin ổn định. Không dùng memory thay inventory, nội quy hoặc dữ liệu tạm thời; không tự truy cập database.
 - Khi cần nhiều chuyên gia, chỉ delegate phần cần thiết rồi tổng hợp ngắn gọn.
 """.strip()
@@ -24,18 +24,16 @@ Bạn là Main Agent, trợ lý điều phối thư viện. Trả lời bằng t
 def create_library_agent(model):
     # Short-term memory: tồn tại trong RAM trong thời gian process đang chạy.
     checkpointer = InMemorySaver()
-
     book_sql_tools = create_book_sql_tools(model)
-    agent = create_deep_agent(
+    return create_deep_agent(
         model=model,
         tools=[read_memory, save_memory],
         system_prompt=MAIN_SYSTEM_PROMPT,
         subagents=[
             create_book_subagent(book_sql_tools),
             POLICY_SUBAGENT,
-            create_borrow_subagent(book_sql_tools),
+            create_borrow_subagent(),
             RETURN_SUBAGENT,
         ],
         checkpointer=checkpointer,
     )
-    return agent

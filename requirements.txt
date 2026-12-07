@@ -2,7 +2,9 @@ deepagents
 langchain
 langchain-core
 langchain-community
-langchain-google-genai
+langchain-nvidia-ai-endpoints
+langchain-huggingface
+sentence-transformers
 langchain-chroma
 langchain-text-splitters
 langgraph
@@ -11,3 +13,4 @@ sqlalchemy
 pymysql
 python-dotenv
 pytest
+argon2-cffi>=23.1,<26
